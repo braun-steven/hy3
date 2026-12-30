@@ -21,6 +21,73 @@ public:
 		GLint outerRadius;
 	} tab;
 
+	struct {
+		SP<CShader> program;
+		GLint rect;
+		GLint radii;
+		GLint power;
+		GLint island;
+		GLint islandRadius;
+		GLint foot;
+		GLint footBase;
+		GLint base;
+		GLint gap;
+		GLint parentRect;
+		GLint parentRadii;
+		GLint parentRim;
+		GLint parentTab;
+		GLint parentRing;
+		GLint parentRingOpacity;
+		GLint seamColor;
+		GLint cells;
+		GLint cellRadii;
+		GLint cellCount;
+		GLint ringCell;
+		GLint stripColor;
+		GLint fillColor;
+		GLint rimColor;
+		GLint separatorColor;
+		GLint ringColor;
+		GLint hintColor;
+		GLint hint;
+		GLint rimWidth;
+		GLint separatorWidth;
+		GLint ringWidth;
+		GLint ringOpacity;
+		GLint opacity;
+		GLint shadowAlpha;
+		GLint shadowRange;
+		GLint shadowOffset;
+		GLint blurTex;
+		GLint monitorSize;
+		GLint pixelOffset;
+		GLint pixelSize;
+		GLint proj;
+	} container;
+
+	struct {
+		SP<CShader> program;
+		GLint rect;
+		GLint radius;
+		GLint foot;
+		GLint footBase;
+		GLint bottom;
+		GLint clipRect;
+		GLint clipRadii;
+		GLint clipPower;
+		GLint ringed;
+		GLint ringWidth;
+		GLint ringOpacity;
+		GLint fillColor;
+		GLint borderColor;
+		GLint borderWidth;
+		GLint opacity;
+		GLint monitorSize;
+		GLint pixelOffset;
+		GLint pixelSize;
+		GLint proj;
+	} shape;
+
 	static Hy3Shaders* instance();
 
 private:

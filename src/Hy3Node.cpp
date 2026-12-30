@@ -329,12 +329,26 @@ Hy3Node& Hy3Node::getPlacementActor() {
 	return *this;
 }
 
+// Whether a glass container surrounds this node
+static bool isInContainer(Hy3Node& node) {
+	static const auto panel = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:enabled");
+	if (!*panel) return false;
+
+	for (auto ancestor = node.parent; ancestor; ancestor = ancestor->parent) {
+		if (ancestor->is_group() && ancestor->as_group().isTab()) return true;
+	}
+	return false;
+}
+
 void Hy3Node::recalcSizePosRecursive(CBox offsets, bool no_animation) {
 	// clang-format off
 	static const auto p_gaps_in = CConfigValue<Config::IComplexConfigValue>("general:gaps_in");
 	static const auto tab_bar_height = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:height");
 	static const auto tab_bar_padding = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:padding");
 	static const auto group_inset = CConfigValue<Config::INTEGER>("plugin:hy3:group_inset");
+	static const auto panel = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:enabled");
+	static const auto panel_frame = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:frame");
+	static const auto border_size = CConfigValue<Config::INTEGER>("general:border_size");
 	// clang-format on
 
 	this->logicalBox = CBox(
@@ -345,6 +359,17 @@ void Hy3Node::recalcSizePosRecursive(CBox offsets, bool no_animation) {
 	// Keep in sync with WindowTarget::updatePos
 	if (this->is_target()) {
 		this->as_window()->setHidden(this->hidden);
+
+		// The container draws one shadow for all, those of the windows would darken their neighbors
+		auto& no_shadow = this->as_window()->m_ruleApplicator->noShadow();
+		if (isInContainer(*this)) no_shadow.set(true, Desktop::Types::PRIORITY_LAYOUT);
+		else no_shadow.unset(Desktop::Types::PRIORITY_LAYOUT);
+
+		// Without gaps, the corners of the container are those of the monitor
+		auto& rounding = this->as_window()->m_ruleApplicator->rounding();
+		if (this->layout()->hasLoneContainer()) rounding.set(0, Desktop::Types::PRIORITY_LAYOUT);
+		else rounding.unset(Desktop::Types::PRIORITY_LAYOUT);
+
 		this->as_target()->setPositionGlobal({.logicalBox = this->logicalBox, .visualBox = this->visualBox});
 		// warp on hidden fixes bounding boxes for the tab click handler
 		if (no_animation || this->hidden) this->as_target()->warpPositionSize();
@@ -357,6 +382,15 @@ void Hy3Node::recalcSizePosRecursive(CBox offsets, bool no_animation) {
 	auto& group = this->as_group();
 	auto workspace_rule = Config::workspaceRuleMgr()->getWorkspaceRuleFor(this->layout()->workspace());
 	auto gaps_in = workspace_rule.and_then([](auto r) { return r.m_gapsIn; }).value_or(*sc<Config::CCssGapData*>(p_gaps_in.ptr()));
+
+	// Windows in a glass container have no gaps, their borders overlap and form a single line
+	struct { double left, right, top, bottom; } gaps = {
+	    (double) gaps_in.m_left, (double) gaps_in.m_right, (double) gaps_in.m_top, (double) gaps_in.m_bottom
+	};
+	if (isInContainer(*this)) {
+		auto shared = -*border_size / 2.0;
+		gaps = {shared, shared, shared, shared};
+	}
 
 	auto expand_focused = group.expand_focused != ExpandFocusType::NotExpanded;
 	bool directly_contains_expanded =
@@ -398,11 +432,11 @@ void Hy3Node::recalcSizePosRecursive(CBox offsets, bool no_animation) {
 
 	switch (group.layout) {
 	case Hy3GroupLayout::SplitH:
-		inter_gap = gaps_in.m_left + gaps_in.m_right;
+		inter_gap = gaps.left + gaps.right;
 		constraint = tsize.x - (child_count > 1 ? (child_count - 1) * inter_gap : 0);
 		break;
 	case Hy3GroupLayout::SplitV:
-		inter_gap = gaps_in.m_top + gaps_in.m_bottom;
+		inter_gap = gaps.top + gaps.bottom;
 		constraint = tsize.y - (child_count > 1 ? (child_count - 1) * inter_gap : 0);
 		break;
 	case Hy3GroupLayout::Tabbed:
@@ -437,8 +471,8 @@ void Hy3Node::recalcSizePosRecursive(CBox offsets, bool no_animation) {
 			child->visualBox = CBox(tpos.x + offset, tpos.y, child_w - inset, tsize.y);
 			child->hidden = this->hidden || expand_focused;
 
-			child_offsets.x = is_first ? offsets.x : gaps_in.m_left;
-			child_offsets.w = (is_last ? offsets.w : gaps_in.m_right) + inset;
+			child_offsets.x = is_first ? offsets.x : gaps.left;
+			child_offsets.w = (is_last ? offsets.w : gaps.right) + inset;
 			child_offsets.y = offsets.y;
 			child_offsets.h = offsets.h;
 
@@ -454,8 +488,8 @@ void Hy3Node::recalcSizePosRecursive(CBox offsets, bool no_animation) {
 			child->visualBox = CBox(tpos.x, tpos.y + offset, tsize.x, child_h - inset);
 			child->hidden = this->hidden || expand_focused;
 
-			child_offsets.y = (is_first ? offsets.y : gaps_in.m_top) + inset;
-			child_offsets.h = is_last ? offsets.h : gaps_in.m_bottom;
+			child_offsets.y = (is_first ? offsets.y : gaps.top) + inset;
+			child_offsets.h = is_last ? offsets.h : gaps.bottom;
 			child_offsets.x = offsets.x;
 			child_offsets.w = offsets.w;
 
@@ -467,15 +501,17 @@ void Hy3Node::recalcSizePosRecursive(CBox offsets, bool no_animation) {
 		}
 		case Hy3GroupLayout::Tabbed: {
 			double tab_offset = (double)*tab_bar_height + (double)*tab_bar_padding;
+			double frame = *panel ? *panel_frame : 0;
 
-			child->visualBox = CBox(tpos.x, tpos.y + tab_offset, tsize.x, tsize.y - tab_offset);
+			child->visualBox =
+			    CBox(tpos.x + frame, tpos.y + tab_offset, tsize.x - frame * 2, tsize.y - tab_offset - frame);
 			child->hidden = this->hidden || expand_focused || group.focused_child != child.get();
 
 			// Tab bar makes child non-edge on top
-			child_offsets.x = offsets.x;
+			child_offsets.x = offsets.x + frame;
 			child_offsets.y = offsets.y + tab_offset;
-			child_offsets.w = offsets.w;
-			child_offsets.h = offsets.h;
+			child_offsets.w = offsets.w + frame;
+			child_offsets.h = offsets.h + frame;
 
 			child->recalcSizePosRecursive(child_offsets, no_animation);
 			break;

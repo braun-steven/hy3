@@ -53,6 +53,32 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 	CONF("tabs:text_height", Int, 8);
 	CONF("tabs:text_padding", Int, 3);
 	CONF("tabs:opacity", Float, 1.0);
+
+	// Glass container around the tab bar and its windows, with a single outline
+	CONF("tabs:shape", Int, 0); // 0 pill, 1 folder, 2 segment, 3 underline
+	CONF("tabs:foot", Int, 0);
+	CONF("tabs:underline", Int, 3);
+	CONF("tabs:panel:enabled", Bool, false);
+	CONF("tabs:panel:smart_gaps", Bool, false); // no gaps while the workspace only has one container
+	CONF("tabs:panel:frame", Int, 0);
+	CONF("tabs:panel:foot", Int, 0);
+	CONF("tabs:panel:padding", Int, 6);
+	CONF("tabs:panel:padding_top", Int, -1);
+	CONF("tabs:panel:padding_bottom", Int, -1);
+	CONF("tabs:panel:tab_width", Int, 0);
+	CONF("tabs:panel:rim_width", Int, 2);
+	CONF("tabs:panel:separator_width", Int, 1);
+	CONF("tabs:panel:hint", Int, 0); // 0 none, 1 right, 2 bottom
+	CONF("tabs:panel:color", Color, 0xb81c1e26);
+	CONF("tabs:panel:active_strip", Color, 0xb81c1e26);
+	CONF("tabs:panel:rim", Color, 0x2effffff);
+	CONF("tabs:panel:active_rim", Color, 0x8cffffff);
+	CONF("tabs:panel:separator", Color, 0x00000000);
+	CONF("tabs:panel:active_separator", Color, 0x00000000);
+	CONF("tabs:panel:divider", Color, 0x00000000);
+	CONF("tabs:panel:trough", Color, 0x00000000);
+	CONF("tabs:panel:hint_color", Color, 0xff64b5ff);
+
 	CONF("tabs:blur", Bool, true);
 	CONF("tabs:colors:active", Color, 0x4033ccff);
 	CONF("tabs:colors:active_border", Color, 0xee33ccff);
@@ -89,25 +115,47 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 	g_renderListener = Event::bus()->m_events.render.stage.listen([](const Event::SRenderStageEvent& event) {
 		static bool rendering_normally = false;
 		static std::vector<Hy3TabGroup*> rendered_groups;
+		static std::vector<Desktop::View::CWindow*> rendered_windows;
 
 		switch (event.stage) {
 		case RENDER_PRE_WINDOWS:
 			rendering_normally = true;
 			rendered_groups.clear();
+			rendered_windows.clear();
 			break;
 		case RENDER_POST_WINDOW:
 			if (!rendering_normally || !event.context) break;
 
+			// Before the container of any group, which covers the seams
+			if (auto window = event.context->get().m_data.currentWindow.lock();
+			    window
+			    && std::find(rendered_windows.begin(), rendered_windows.end(), window.get())
+			           == rendered_windows.end())
+			{
+				rendered_windows.push_back(window.get());
+				for (auto& wp: g_tabGroups) {
+					if (auto* group = wp.get()) group->squareCorners(event.context->get(), window);
+				}
+			}
+
+			// Nested groups are drawn right after the one around them, whose windows include all of theirs
+			static const auto render = [](this auto& self, Render::CRenderContext& ctx, Hy3TabGroup* group) -> void {
+				if (std::ranges::contains(rendered_groups, group)) return;
+				g_pHyprRenderer->addPassElement(ctx, makeUnique<Hy3TabPassElement>(group));
+				rendered_groups.push_back(group);
+				for (auto& wp: g_tabGroups) {
+					auto* nested = wp.get();
+					if (nested && nested != group && !nested->hidden && nested->parentGroup() == group) self(ctx, nested);
+				}
+			};
+
 			for (auto& wp: g_tabGroups) {
 				auto* entry = wp.get();
-				if (!entry) continue;
-				if (!entry->hidden
-				    && entry->target_window == event.context->get().m_data.currentWindow.lock()
-				    && std::find(rendered_groups.begin(), rendered_groups.end(), entry)
-				           == rendered_groups.end())
+				if (entry && !entry->hidden
+				    && !entry->parentGroup()
+				    && entry->lastDrawnWindow() == event.context->get().m_data.currentWindow.lock())
 				{
-					g_pHyprRenderer->addPassElement(event.context->get(), makeUnique<Hy3TabPassElement>(entry));
-					rendered_groups.push_back(entry);
+					render(event.context->get(), entry);
 				}
 			}
 			break;

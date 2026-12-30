@@ -1,4 +1,5 @@
 #include "TabGroup.hpp"
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -34,6 +35,9 @@
 #include "render/Context.hpp"
 #include "render/Renderer.hpp"
 #include "render/pass/PassElement.hpp"
+#include "render/pass/SurfacePassElement.hpp"
+#include <hyprland/src/desktop/view/WLSurface.hpp>
+#include <hyprland/src/protocols/core/Compositor.hpp>
 
 using Hyprgraphics::CColor;
 using Desktop::View::IGeometric;
@@ -197,7 +201,7 @@ bool Hy3TabBarEntry::shouldRemove() {
 	return this->destroying && (this->vertical_pos->value() == 1.0 || this->width->value() == 0.0);
 }
 
-void Hy3TabBarEntry::render(Render::CRenderContext& ctx, float scale, CBox& box, float opacity_mul) {
+void Hy3TabBarEntry::render(Render::CRenderContext& ctx, float scale, CBox& box, float opacity_mul, Hy3ContainerData* container) {
 	auto opacity = opacity_mul * this->fade_opacity->value();
 
 	// clang-format off
@@ -238,11 +242,69 @@ void Hy3TabBarEntry::render(Render::CRenderContext& ctx, float scale, CBox& box,
 	// sometimes enabled before our renderer is called
 	Render::GL::g_pHyprOpenGL->scissor(ctx, nullptr);
 
-	Hy3Render::renderTab(
+	static const auto shape = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:shape");
+
+	if (container && *shape != 0) {
+		static const auto foot = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:foot");
+		static const auto underline = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:underline");
+
+		Hy3ShapeData data;
+		data.opacity = opacity * *s_opacity;
+		data.fill = color;
+		data.border = border_color;
+		data.border_width = std::round(*border_width * scale);
+		data.bottom = container->content;
+		data.rect = box;
+		// Continues below its visible end, so that it has no border there
+		data.rect.h = data.bottom - box.y + 40 * scale;
+
+		if (*shape == 1) {
+			data.radius = radius;
+			data.foot = *foot * scale;
+			data.foot_base = container->base;
+		} else if (*shape == 2) {
+			data.clip = container->rect;
+			data.clip.expand(-container->rim_width);
+			// Nested in another container, the corners can be square
+			for (int i = 0; i < 2; i++)
+				data.clip_radii[i] = container->rounded[i] ? container->radius - container->rim_width : 0;
+			// Ends above the separator, which runs below all tabs
+			data.bottom = container->base;
+			data.clip_power = container->power;
+			if (container->ring_cell >= 0) {
+				data.ringed = container->cells[container->ring_cell].box;
+				data.ring_width = container->ring_width;
+				data.ring_opacity = container->ring_opacity;
+			}
+		} else {
+			this->renderText(ctx, scale, box, 0); // measures the text
+			auto width = std::min<double>(this->last_render.logical_width + 16 * scale, box.w);
+			auto height = std::round(*underline * scale);
+			data.rect = CBox(box.x + (box.w - width) * 0.5, data.bottom - height, width, height + 10);
+			data.radius = height;
+			data.fill = border_color;
+			data.border_width = 0;
+		}
+
+		if (data.fill.a > 0 || data.border.a > 0) Hy3Render::renderShape(ctx, data);
+		if (this->focused->goal() == 1.0) {
+			container->tab_from = data.rect.x - data.foot;
+			container->tab_to = data.rect.x + data.rect.w + data.foot;
+		}
+		if (*shape == 2) {
+			// A nested container must not cover any part of the separator
+			container->tab_from = container->rect.x;
+			container->tab_to = container->rect.x + container->rect.w;
+		}
+		this->renderText(ctx, scale, box, opacity);
+		return;
+	}
+
+	if (!container || color.a > 0 || border_color.a > 0) Hy3Render::renderTab(
 	    ctx,
 	    box,
 	    opacity * *s_opacity,
-	    *blur,
+	    *blur && !container, // the container is blurred already
 	    color,
 	    border_color,
 	    *border_width,
@@ -620,6 +682,16 @@ Hy3TabGroup::Hy3TabGroup(Hy3Node& node) {
 	    AVARDAMAGE_NONE
 	);
 
+	// Starts with the border that the window had outside of the group
+	this->ring_window = Desktop::focusState()->window();
+	mgr->createAnimation(
+	    1.0F,
+	    this->ring_opacity,
+	    Config::animationTree()->getAnimationPropertyConfig("border"),
+	    AVARDAMAGE_NONE
+	);
+	this->ring_opacity->setUpdateCallback([this](auto) { this->bar.dirty = true; });
+
 	this->updateWithGroup(node, true);
 	this->pos->warp();
 	this->size->warp();
@@ -630,6 +702,7 @@ void Hy3TabGroup::updateWithGroup(Hy3Node& node, bool warp) {
 	static const auto bar_height = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:height");
 
 	auto tpos = node.visualBox.pos();
+	this->group_box = node.visualBox;
 	auto tsize = Vector2D(node.visualBox.w, *bar_height);
 
 	this->hidden = node.hidden;
@@ -664,12 +737,35 @@ void Hy3TabBar::damageBox(const Vector2D* position, const Vector2D* size) {
 	this->damaged = true;
 }
 
+bool Hy3TabGroup::released() const {
+	return std::ranges::all_of(this->bar.entries, [](auto& entry) { return entry.destroying; });
+}
+
+// With a single window, the outline of the container marks the focus and the border of the window fades out
+void Hy3TabGroup::updateRing() {
+	auto focused = Desktop::focusState()->window();
+	if (std::ranges::none_of(this->cells, [&](auto& cell) { return cell.window && cell.window.lock() == focused; }))
+		focused = nullptr;
+
+	// A group that is going away gives the border back to the window
+	float goal = this->released() || this->cells.size() > 1 ? 1.0 : 0.0;
+
+	if (this->ring_window.lock() != focused) {
+		this->ring_window = focused;
+		this->ring_opacity->setValueAndWarp(goal);
+		this->bar.dirty = true;
+	} else if (this->ring_opacity->goal() != goal) {
+		*this->ring_opacity = goal;
+	}
+}
+
 void Hy3TabGroup::tick() {
 	static const auto enter_from_top = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:from_top");
 	static const auto padding = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:padding");
 	static const auto no_gaps_when_only = CConfigValue<Config::INTEGER>("plugin:hy3:no_gaps_when_only");
 
 	this->bar.tick();
+	this->updateRing();
 
 	if (valid(this->workspace) && this->workspace->m_monitor) {
 		auto has_fullscreen = Fullscreen::controller()->hasFullscreen(this->workspace);
@@ -714,6 +810,13 @@ void Hy3TabGroup::tick() {
 			auto size = this->size->value();
 			this->bar.damageBox(&pos, &size);
 		}
+	}
+
+	static const auto panel = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:enabled");
+	static const auto hint = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:hint");
+	if (*panel && (this->bar.dirty || this->bar.destroy || this->last_hint != *hint)) {
+		g_pHyprRenderer->damageBox(this->damageArea());
+		this->last_hint = *hint;
 	}
 
 	auto pos = this->pos->value();
@@ -784,10 +887,24 @@ void Hy3TabGroup::renderTabBar(Render::CRenderContext& ctx) {
 		pixman_region32_fini(&damage);
 	}
 
+	static const auto panel = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:enabled");
+	if (*panel) this->bar.damaged = true; // drawing is limited to the damaged area anyway
 	if (!this->bar.damaged || this->bar.destroy) return;
 	this->bar.damaged = false;
 
 	this->bar.setSize(scaledBox.size());
+
+	auto fade_opacity = this->bar.fade_opacity->value()
+	                  * (valid(this->workspace) ? this->workspace->m_alpha->value() : 1.0);
+
+	// Not limited by the stencil below, which would leave the border of the windows visible until the animation ends
+	auto panel_opacity = fade_opacity;
+	if (this->released()) {
+		float visible = 0;
+		for (auto& entry: this->bar.entries) visible = std::max(visible, entry.fade_opacity->value());
+		panel_opacity *= visible;
+	}
+	if (*panel && panel_opacity > 0.0) this->renderPanel(ctx, panel_opacity, this->container);
 
 	auto render_stencil = this->bar.fade_opacity->isBeingAnimated();
 
@@ -838,9 +955,14 @@ void Hy3TabGroup::renderTabBar(Render::CRenderContext& ctx) {
 		glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
 	}
 
-	auto fade_opacity = this->bar.fade_opacity->value()
-	                  * (valid(this->workspace) ? this->workspace->m_alpha->value() : 1.0);
 	auto horizontal_padding = *padding_horizontal < 0 ? *padding : *padding_horizontal;
+
+	if (*panel && fade_opacity > 0.0) {
+		this->renderDividers(ctx, panel_opacity);
+		auto offset = box.pos() - this->pos->value();
+		box = this->tabArea().translate(offset);
+		scaledBox = box.copy().scale(scale).round();
+	}
 
 	auto render_entry = [&](Hy3TabBarEntry& entry) {
 		auto [entry_x, entry_width] = tab_entry_geometry(
@@ -870,7 +992,7 @@ void Hy3TabGroup::renderTabBar(Render::CRenderContext& ctx) {
 		};
 
 		box.round();
-		entry.render(ctx, scale, box, fade_opacity);
+		entry.render(ctx, scale, box, fade_opacity, *panel ? &this->container : nullptr);
 	};
 
 	for (auto& entry: this->bar.entries) {
@@ -913,6 +1035,8 @@ bool Hy3TabPassElement::needsPrecomputeBlur(Render::CRenderContext& ctx) {
 	static const auto col_border_inactive = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:colors:inactive_border");
 	// clang-format on
 
+	static const auto panel = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:enabled");
+	if (*panel) return true;
 	if (!*blur) return false;
 	if (*s_opacity < 1.0) return false;
 
@@ -924,7 +1048,11 @@ bool Hy3TabPassElement::needsPrecomputeBlur(Render::CRenderContext& ctx) {
 }
 
 std::optional<CBox> Hy3TabPassElement::boundingBox(Render::CRenderContext& ctx) {
-	return this->group->getRenderBB(ctx).first;
+	static const auto panel = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:enabled");
+	auto bar = this->group->getRenderBB(ctx).first;
+	if (!*panel) return bar;
+	auto area = this->group->damageArea();
+	return area.translate(bar.pos() - this->group->pos->value());
 }
 
 void findOverlappingWindows(Hy3Node& node, float height, std::vector<PHLWINDOWREF>& windows) {
@@ -957,4 +1085,390 @@ void findOverlappingWindows(Hy3Node& node, float height, std::vector<PHLWINDOWRE
 void Hy3TabGroup::updateStencilWindows(Hy3Node& group) {
 	this->stencil_windows.clear();
 	findOverlappingWindows(group, this->size->goal().y, this->stencil_windows);
+	this->cells.clear();
+	findCells(group, this->cells);
+}
+
+void Hy3TabGroup::findCells(Hy3Node& node, std::vector<Cell>& cells) {
+	if (node.type() == Hy3NodeType::Target) {
+		cells.push_back({.window = node.as_window()});
+		return;
+	}
+
+	auto& group = node.as_group();
+	if (group.layout == Hy3GroupLayout::Tabbed) {
+		cells.push_back({.window = {}, .box = node.visualBox});
+	} else {
+		for (auto& child: group.children) findCells(*child, cells);
+	}
+}
+
+// On the layout, with the offset of the workspace, without the border
+CBox Hy3TabGroup::windowBox(PHLWINDOW window) const {
+	auto offset = window->m_workspace ? window->m_workspace->m_renderOffset->value() : Vector2D();
+	return CBox(
+	    window->position(IGeometric::GEOMETRIC_CURRENT) + offset,
+	    window->size(IGeometric::GEOMETRIC_CURRENT)
+	);
+}
+
+CBox Hy3TabGroup::damageArea() const {
+	static const auto range = CConfigValue<Config::INTEGER>("decoration:shadow:range");
+	return this->group_box.copy().expand(*range + 10);
+}
+
+CBox Hy3TabGroup::tabArea() const {
+	// clang-format off
+	static const auto panel = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:enabled");
+	static const auto padding = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:padding");
+	static const auto padding_top = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:padding_top");
+	static const auto padding_bottom = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:padding_bottom");
+	static const auto tab_width = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:tab_width");
+	static const auto foot = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:foot");
+	// clang-format on
+
+	auto box = CBox(this->pos->value(), this->size->value());
+	if (!*panel) return box;
+
+	if (*tab_width > 0) {
+		int count = 0;
+		for (auto& entry: this->bar.entries) {
+			if (!entry.destroying) count++;
+		}
+		// Leaves room for the rounded corners of the windows
+		auto width = std::min<double>(count * *tab_width + *padding * 2, box.w - 2 * (*foot + 28));
+		box.x += (box.w - width) * 0.5;
+		box.w = width;
+	}
+
+	auto top = *padding_top < 0 ? *padding : *padding_top;
+	auto bottom = *padding_bottom < 0 ? *padding : *padding_bottom;
+	return CBox(box.x + *padding, box.y + top, box.w - *padding * 2, box.h - top - bottom);
+}
+
+// Only the corners in those of the container are round
+std::array<bool, 4> Hy3TabGroup::roundedCorners(const CBox& box) const {
+	static const auto frame = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:frame");
+	static const auto tab_width = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:tab_width");
+
+	auto offset = valid(this->workspace) ? this->workspace->m_renderOffset->value() : Vector2D();
+	auto outer = this->group_box.copy().translate(offset);
+	auto tolerance = *frame + 8;
+
+	bool left = box.x - outer.x < tolerance;
+	bool right = outer.x + outer.w - box.x - box.w < tolerance;
+	bool bottom = outer.y + outer.h - box.y - box.h < tolerance;
+	bool top = *tab_width > 0 && box.y - outer.y - this->size->value().y < tolerance;
+	return {top && left, top && right, bottom && left, bottom && right};
+}
+
+namespace {
+// Background of a corner, so that a translucent window looks the same there as everywhere else
+class CornerBlurPassElement: public IPassElement {
+public:
+	CornerBlurPassElement(CBox box, CBox pixels): box(box), pixels(pixels) {}
+	const char* passName() override { return "Hy3CornerBlurPassElement"; }
+	std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) override {
+		CHyprColor clear(0, 0, 0, 0);
+		Hy3Render::renderTab(ctx, this->pixels, 1.0, true, clear, clear, 0, 0);
+		return {};
+	}
+	bool needsLiveBlur(Render::CRenderContext& ctx) override { return false; }
+	bool needsPrecomputeBlur(Render::CRenderContext& ctx) override { return true; }
+	ePassElementType type() override { return EK_CUSTOM; }
+	std::optional<CBox> boundingBox(Render::CRenderContext& ctx) override { return this->box; }
+
+private:
+	CBox box;
+	CBox pixels;
+};
+
+class CornerPassElement: public CSurfacePassElement {
+public:
+	using CSurfacePassElement::CSurfacePassElement;
+	const char* passName() override { return "Hy3CornerPassElement"; }
+	// Hyprland would skip the window itself below an opaque element
+	CRegion opaqueRegion(Render::CRenderContext& ctx) override { return {}; }
+	void discard(Render::CRenderContext& ctx) override {}
+};
+} // namespace
+
+PHLWINDOW Hy3TabGroup::lastDrawnWindow() const {
+	static const auto panel = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:enabled");
+
+	// Hyprland draws the focused window after all other tiled ones, whatever their order is
+	if (*panel) {
+		auto focused = Desktop::focusState()->window();
+		for (auto& [window, rounded]: this->allWindows()) {
+			if (window == focused) return window;
+		}
+	}
+	return this->target_window;
+}
+
+void Hy3TabGroup::squareCorners(Render::CRenderContext& ctx, PHLWINDOW window) {
+	static const auto panel = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:enabled");
+	if (!*panel || this->hidden || this->bar.destroy || this->released() || this->bar.fade_opacity->goal() == 0.0) return;
+	if (std::ranges::none_of(this->cells, [&](auto& cell) { return cell.window.lock() == window; })) return;
+
+	auto surface = window->wlSurface() ? window->wlSurface()->resource() : nullptr;
+	if (!surface) return;
+
+	auto monitor = ctx.m_data.pMonitor.lock();
+	auto& presentation = window->presentation();
+	auto rounding = presentation.rounding();
+	if (rounding <= 0) return;
+
+	auto render = presentation.renderPresentation();
+	auto box = this->windowBox(window);
+	auto rounded = this->roundedCorners(box);
+	auto container = this->containerCorners();
+	for (int i = 0; i < 4; i++) rounded[i] = rounded[i] && container[i];
+
+	CSurfacePassElement::SRenderData data = {.pMonitor = monitor};
+	data.workspacePresentation = render;
+	data.pos = box.pos() + render.floatingOffset;
+	data.w = std::max(box.w, 5.0);
+	data.h = std::max(box.h, 5.0);
+	data.fadeAlpha = render.fadeAlpha;
+	data.alpha = window->m_ruleApplicator->opaque().valueOrDefault() ? 1.f : render.alpha;
+	data.blur = window->shouldBlur(render);
+	data.pWindow = window;
+
+	auto pixels = box.copy().translate(-monitor->m_position).scale(monitor->m_scale).round();
+	auto size = std::ceil(rounding * monitor->m_scale);
+
+	for (int i = 0; i < 4; i++) {
+		if (rounded[i]) continue;
+		data.clipBox = CBox(
+		    i % 2 == 0 ? pixels.x : pixels.x + pixels.w - size,
+		    i < 2 ? pixels.y : pixels.y + pixels.h - size,
+		    size,
+		    size
+		);
+		if (!presentation.opaque(render))
+			g_pHyprRenderer->addPassElement(
+			    ctx,
+			    makeUnique<CornerBlurPassElement>(data.clipBox.copy().scale(1.0 / monitor->m_scale), data.clipBox)
+			);
+		data.surfaceCounter = 0;
+		surface->breadthfirst(
+		    [&](SP<CWLSurfaceResource> s, const Vector2D& offset, void*) {
+			    if (!s->m_current.texture || s->m_current.size.x < 1 || s->m_current.size.y < 1) return;
+			    data.localPos = offset;
+			    data.texture = s->m_current.texture;
+			    data.surface = s;
+			    data.mainSurface = s == surface;
+			    g_pHyprRenderer->addPassElement(ctx, makeUnique<CornerPassElement>(data));
+			    data.surfaceCounter++;
+		    },
+		    nullptr
+		);
+	}
+}
+
+Hy3TabGroup* Hy3TabGroup::parentGroup() const {
+	static const auto panel = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:enabled");
+	if (!*panel) return nullptr;
+
+	for (auto& other: g_tabGroups) {
+		if (other.get() == this || !other || other->hidden || other->workspace != this->workspace) continue;
+		for (auto& cell: other->cells) {
+			if (!cell.window && cell.box == this->group_box) return other.get();
+		}
+	}
+	return nullptr;
+}
+
+std::array<bool, 4> Hy3TabGroup::containerCorners() const {
+	std::array<bool, 4> rounded = {true, true, true, true};
+	if (auto* parent = this->parentGroup()) {
+		auto outer = parent->containerCorners();
+		rounded = parent->roundedCorners(this->group_box);
+		for (int i = 0; i < 4; i++) rounded[i] = rounded[i] && outer[i];
+	}
+	return rounded;
+}
+
+std::vector<std::pair<PHLWINDOW, std::array<bool, 4>>> Hy3TabGroup::allWindows() const {
+	std::vector<std::pair<PHLWINDOW, std::array<bool, 4>>> windows;
+	auto container = this->containerCorners();
+	auto released = this->released();
+	for (auto& cell: this->cells) {
+		auto window = cell.window.lock();
+		if (!window) continue;
+		if (released) {
+			// Has its own corners again, unless it is in the container around this one now
+			bool contained = std::ranges::any_of(g_tabGroups, [&](auto& other) {
+				return other && other.get() != this && !other->released()
+				    && std::ranges::any_of(other->cells, [&](auto& c) { return c.window.lock() == window; });
+			});
+			windows.emplace_back(window, std::array {!contained, !contained, !contained, !contained});
+			continue;
+		}
+		auto rounded = this->roundedCorners(this->windowBox(window));
+		for (int i = 0; i < 4; i++) rounded[i] = rounded[i] && container[i];
+		windows.emplace_back(window, rounded);
+	}
+	for (auto& other: g_tabGroups) {
+		if (!other || other->hidden || other.get() == this || other->parentGroup() != this) continue;
+		auto nested = other->allWindows();
+		windows.insert(windows.end(), nested.begin(), nested.end());
+	}
+	return windows;
+}
+
+void Hy3TabGroup::renderPanel(Render::CRenderContext& ctx, float opacity, Hy3ContainerData& data) {
+	// clang-format off
+	static const auto shape = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:shape");
+	static const auto frame = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:frame");
+	static const auto foot = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:foot");
+	static const auto padding = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:padding");
+	static const auto tab_width = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:tab_width");
+	static const auto rim_width = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:rim_width");
+	static const auto separator_width = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:separator_width");
+	static const auto hint = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:hint");
+	static const auto col_fill = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:color");
+	static const auto col_active_strip = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:active_strip");
+	static const auto col_rim = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:rim");
+	static const auto col_active_rim = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:active_rim");
+	static const auto col_separator = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:separator");
+	static const auto col_active_separator = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:active_separator");
+	static const auto col_hint = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:hint_color");
+	static const auto shadow_enabled = CConfigValue<Config::INTEGER>("decoration:shadow:enabled");
+	static const auto shadow_range = CConfigValue<Config::INTEGER>("decoration:shadow:range");
+	static const auto shadow_offset = CConfigValue<Config::VEC2>("decoration:shadow:offset");
+	// clang-format on
+
+	auto last = std::exchange(data, {});
+
+	auto* monitor = ctx.m_data.pMonitor.get();
+	auto scale = monitor->m_scale;
+	auto pixels = [&](CBox box) { return box.translate(-monitor->m_position).scale(scale).round(); };
+
+	bool active = false;
+	for (auto& entry: this->bar.entries) {
+		if (entry.active->goal() == 1.0 && entry.active_monitor->goal() == 1.0) active = true;
+	}
+
+	data.rounded = this->containerCorners();
+
+	auto focused = Desktop::focusState()->window();
+	double rounding = 0;
+	// Not only from the cells, which can all be nested groups
+	if (validMapped(this->target_window)) {
+		auto& presentation = this->target_window->presentation();
+		rounding = presentation.rounding() * scale;
+		data.power = presentation.roundingPower();
+		data.ring_width = std::round(presentation.borderSize() * scale);
+	}
+
+	// Nested groups are drawn on top of this container, only their windows have to stay visible
+	auto content = std::numeric_limits<double>::max();
+	for (auto& [window, rounded]: this->allWindows()) {
+		auto own = std::ranges::any_of(this->cells, [&](auto& cell) { return cell.window.lock() == window; });
+		if (own && window == focused) data.ring_cell = data.cells.size();
+
+		Hy3ContainerData::Cell out {.box = pixels(this->windowBox(window))};
+		for (int i = 0; i < 4; i++)
+			out.radii[i] = rounded[i] ? window->presentation().rounding() * scale : 0;
+		if (own) content = std::min(content, out.box.y);
+		data.cells.push_back(out);
+	}
+
+	auto offset = valid(this->workspace) ? this->workspace->m_renderOffset->value() : Vector2D();
+	auto group = this->group_box.copy().translate(offset);
+	for (auto& cell: this->cells) {
+		if (!cell.window)
+			content = std::min(content, pixels(cell.box.copy().translate(offset)).y + data.ring_width);
+	}
+	data.content = content;
+
+	data.rim_width = std::round(*rim_width * scale);
+	data.separator_width = std::round(*separator_width * scale);
+	data.base = content - data.separator_width;
+	data.rect = pixels(group);
+	data.radius = rounding + data.ring_width + *frame * scale;
+
+	if (*tab_width > 0) {
+		// The windows are the container, with the tabs on top
+		auto tabs = pixels(this->tabArea().translate(offset).expand(*padding));
+		auto top = content - data.ring_width;
+		data.island = CBox(tabs.x, data.rect.y, tabs.w, content - data.rect.y + data.radius);
+		data.island_radius = std::min(18.0 * scale, (top - data.rect.y) * 0.75);
+		data.foot = *foot * scale;
+		data.foot_base = top;
+		data.rect.h -= top - data.rect.y;
+		data.rect.y = top;
+	}
+
+	data.strip = active ? *col_active_strip : *col_fill;
+	data.fill = *col_fill;
+	data.seam = *frame > 0 ? CHyprColor(0, 0, 0, 0) : CHyprColor(*col_rim);
+	data.rim = active ? *col_active_rim : *col_rim;
+	data.separator = active ? *col_active_separator : *col_separator;
+	data.ring = *col_active_rim;
+	data.ring_opacity = this->ring_opacity->value();
+	data.hint = active && data.ring_cell >= 0 ? *hint : 0;
+	data.hint_color = *col_hint;
+	data.opacity = opacity;
+
+	auto* parent = this->parentGroup();
+	if (parent) data.parent = &parent->container;
+	data.outlined = *shape == 2 && active && parent && parent->cells.size() > 1;
+
+	if (*shadow_enabled && !parent) {
+		data.shadow_alpha = active ? 0.6 : 0.3;
+		data.shadow_range = *shadow_range * scale;
+		data.shadow_offset = (*shadow_offset).y * scale;
+	}
+
+	// Fades out as it was, although the settings for its windows can be different already
+	if (this->released() && last.rect.w > 0) {
+		data.rounded = last.rounded;
+		data.radius = last.radius;
+		data.shadow_alpha = last.shadow_alpha;
+	}
+
+	auto area = this->tabArea().translate(offset);
+
+	static const auto tab_foot = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:foot");
+	static const auto horizontal = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:padding_horizontal");
+	static const auto outer = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:padding_outer");
+	for (auto& entry: this->bar.entries) {
+		if (*shape != 1 || entry.focused->goal() == 0.0) continue;
+		auto [x, width] = tab_entry_geometry(area.w, *horizontal, *outer, entry.offset->value(), entry.width->value());
+		auto tab = pixels(CBox(area.x + x, area.y, width, area.h));
+		data.gap_from = tab.x - *tab_foot * scale;
+		data.gap_to = tab.x + tab.w + *tab_foot * scale;
+	}
+
+	Hy3Render::renderContainer(ctx, data);
+}
+
+void Hy3TabGroup::renderDividers(Render::CRenderContext& ctx, float opacity) {
+	static const auto shape = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:shape");
+	static const auto col_divider = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:divider");
+	static const auto col_trough = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:trough");
+
+	auto* monitor = ctx.m_data.pMonitor.get();
+	auto scale = monitor->m_scale;
+	auto offset = valid(this->workspace) ? this->workspace->m_renderOffset->value() : Vector2D();
+	auto area = this->tabArea().translate(offset);
+
+	auto part = [&](CBox box, double radius, const CHyprColor& color) {
+		if (color.a <= 0) return;
+		auto rect = box.translate(-monitor->m_position).scale(scale).round();
+		Hy3Render::renderTab(ctx, rect, opacity, false, color, color, 0, radius * scale);
+	};
+
+	part(area.copy().expand(2), area.h * 0.5 + 2, *col_trough);
+
+	// Between two tabs, except next to the selected one if that has a background
+	const Hy3TabBarEntry* previous = nullptr;
+	for (auto& entry: this->bar.entries) {
+		if (previous && (*shape == 3 || (previous->focused->goal() == 0.0 && entry.focused->goal() == 0.0)))
+			part(CBox(area.x + entry.offset->value() * area.w - 0.5, area.y + 5, 1, area.h - 10), 0, *col_divider);
+		previous = &entry;
+	}
 }

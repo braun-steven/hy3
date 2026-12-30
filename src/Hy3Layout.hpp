@@ -110,6 +110,8 @@ public:
 	void resizeTarget(const Vector2D& delta, SP<Layout::ITarget> target, Layout::eRectCorner corner = Layout::CORNER_NONE) override;
 	void recalculate(Layout::eRecalculateReason reason) override;
 	void recalcGeometry(bool no_animation = false);
+	// Whether the workspace holds a single glass container and nothing else, which then gets no gaps
+	bool hasLoneContainer() const;
 	void swapTargets(SP<Layout::ITarget> a, SP<Layout::ITarget> b) override;
 	void moveTargetInDirection(SP<Layout::ITarget> t, Math::eDirection dir, bool silent) override;
 	Config::ErrorResult layoutMsg(const std::string_view& sv) override;

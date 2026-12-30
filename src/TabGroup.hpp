@@ -3,6 +3,7 @@
 #include <optional>
 #include <utility>
 #include "render/pass/PassElement.hpp"
+#include "render.hpp"
 class Hy3TabGroup;
 class Hy3TabBar;
 
@@ -78,7 +79,7 @@ struct Hy3TabBarEntry {
 	void beginDestroy();
 	void unDestroy();
 	bool shouldRemove();
-	void render(Render::CRenderContext& ctx, float scale, CBox& box, float opacity_mul);
+	void render(Render::CRenderContext& ctx, float scale, CBox& box, float opacity_mul, Hy3ContainerData* container);
 
 private:
 	void renderText(Render::CRenderContext& ctx, float scale, CBox& box, float opacity);
@@ -144,6 +145,7 @@ public:
 	Hy3TabBar bar;
 	PHLANIMVAR<Vector2D> pos;
 	PHLANIMVAR<Vector2D> size;
+	PHLANIMVAR<float> ring_opacity; // of the border around the focused window
 	WP<Hy3TabGroup> self;
 
 	// Factory: creates a tab group, sets self WP, registers in g_tabGroups.
@@ -158,9 +160,45 @@ public:
 	std::pair<CBox, CBox> getRenderBB(Render::CRenderContext& ctx) const;
 	// render the scaled tab bar on the current monitor.
 	void renderTabBar(Render::CRenderContext& ctx);
+	// draws the top corners of a window in this group again without rounding, so that it joins the tab bar
+	// window of this group that Hyprland draws last
+	PHLWINDOW lastDrawnWindow() const;
+	void squareCorners(Render::CRenderContext& ctx, PHLWINDOW window);
+	// group whose container is around this one, if any
+	Hy3TabGroup* parentGroup() const;
+	// logical area of the tabs, without the padding of the panel
+	CBox tabArea() const;
+	// logical area covered by the container including its shadow
+	CBox damageArea() const;
 
 private:
+	// Visible windows and nested tab groups below the tab bar
+	struct Cell {
+		PHLWINDOWREF window;
+		CBox box; // only for tab groups
+	};
+
 	std::vector<PHLWINDOWREF> stencil_windows;
+	std::vector<Cell> cells;
+	CBox group_box;
+	int last_hint = 0;
+	PHLWINDOWREF ring_window;
+	Hy3ContainerData container; // as drawn last
+
+	static void findCells(Hy3Node& node, std::vector<Cell>& cells);
+	CBox windowBox(PHLWINDOW window) const;
+	// visible windows in here and in nested groups, with their rounded corners
+	std::vector<std::pair<PHLWINDOW, std::array<bool, 4>>> allWindows() const;
+	// top left, top right, bottom left, bottom right
+	std::array<bool, 4> roundedCorners(const CBox& box) const;
+	// The same for this container: nested in another one, it only has the corners of that one
+	std::array<bool, 4> containerCorners() const;
+	void renderPanel(Render::CRenderContext& ctx, float opacity, Hy3ContainerData& data);
+	// groove around the tabs and lines between them
+	void renderDividers(Render::CRenderContext& ctx, float opacity);
+	void updateRing();
+	// whether the group is gone and only fades out
+	bool released() const;
 	Vector2D last_workspace_offset;
 	Vector2D last_pos;
 	Vector2D last_size;

@@ -381,6 +381,9 @@ void Hy3Layout::removeTarget(SP<Layout::ITarget> target) {
 	);
 
 	window->m_ruleApplicator->resetProps(Desktop::Rule::RULE_PROP_ALL, Desktop::Types::PRIORITY_LAYOUT);
+	// resetProps only covers what window rules have set, not the values of recalcSizePosRecursive()
+	window->m_ruleApplicator->noShadow().unset(Desktop::Types::PRIORITY_LAYOUT);
+	window->m_ruleApplicator->rounding().unset(Desktop::Types::PRIORITY_LAYOUT);
 
 	auto* parent_node = node->parent.get();
 	// Extracted UP drops — node is destroyed.
@@ -425,6 +428,21 @@ void Hy3Layout::updateGroupBorderColors() {
 
 void Hy3Layout::recalculate(Layout::eRecalculateReason) { this->recalcGeometry(); }
 
+bool Hy3Layout::hasLoneContainer() const {
+	static const auto panel = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:enabled");
+	static const auto smart_gaps = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:smart_gaps");
+	if (!*panel || !*smart_gaps) return false;
+
+	Hy3Node* node = this->root.get();
+	while (node && node->is_group()) {
+		auto& group = node->as_group();
+		if (group.isTab()) return true;
+		if (group.children.size() != 1) return false;
+		node = group.children.front().get();
+	}
+	return false;
+}
+
 void Hy3Layout::recalcGeometry(bool no_animation) {
 	auto algo = m_parent.lock();
 	if (!algo) return;
@@ -436,7 +454,7 @@ void Hy3Layout::recalcGeometry(bool no_animation) {
 	hy3_log(LOG, "recalculating workspace {}", workspace->addressableName());
 
 	auto ma = workspace->m_monitor->logicalBoxMinusReserved();
-	auto wa = space->workArea();
+	auto wa = this->hasLoneContainer() ? ma : space->workArea();
 
 	if (this->root) {
 	this->root->visualBox = wa;
@@ -473,7 +491,8 @@ void Hy3Layout::resizeTarget(const Vector2D& delta, SP<Layout::ITarget> target, 
 	auto algo = this->m_parent.lock();
 	if (algo) {
 		auto space = algo->space();
-		if (space) workArea = space->workArea();
+		if (space && this->hasLoneContainer()) workArea = space->workspace()->m_monitor->logicalBoxMinusReserved();
+		else if (space) workArea = space->workArea();
 	}
 
 	const bool display_left = STICKS(node->visualBox.x, workArea.x);
@@ -1099,7 +1118,9 @@ Hy3Node* findTabBarAt(Hy3Node& node, Vector2D pos, Hy3Node** focused_node) {
 	auto workspace_rule = Config::workspaceRuleMgr()->getWorkspaceRuleFor(node.layout()->workspace());
 	auto gaps_in = workspace_rule.and_then([](auto r) { return r.m_gapsIn; }).value_or(*sc<Config::CCssGapData*>(p_gaps_in.ptr()));
 
-	auto inset = *tab_bar_height + *tab_bar_padding + gaps_in.m_top;
+	static const auto panel = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:enabled");
+	static const auto tab_width = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:tab_width");
+	auto inset = *tab_bar_height + *tab_bar_padding + (*panel ? 0 : gaps_in.m_top);
 
 	if (node.is_group()) {
 		if (node.hidden) return nullptr;
@@ -1115,8 +1136,11 @@ Hy3Node* findTabBarAt(Hy3Node& node, Vector2D pos, Hy3Node** focused_node) {
 				auto& children = group.children;
 				auto& tab_bar = *group.tab_bar.get();
 
-				auto size = tab_bar.size->value();
-				auto x = pos.x - tab_bar.pos->value().x;
+				auto area = tab_bar.tabArea();
+				auto size = area.size();
+				auto x = pos.x - area.x;
+				// The padding belongs to the first and the last tab, except next to an island
+				if (*panel && *tab_width == 0 && size.x > 2) x = std::clamp(x, 1.0, size.x - 1.0);
 				auto child_iter = children.begin();
 
 				for (auto& tab: tab_bar.bar.entries) {

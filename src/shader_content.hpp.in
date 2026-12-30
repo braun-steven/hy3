@@ -2,3 +2,5 @@
 
 constexpr std::string_view SHADER_TAB_VERT = R"(@SHADER_TAB_VERT@)";
 constexpr std::string_view SHADER_TAB_FRAG = R"(@SHADER_TAB_FRAG@)";
+constexpr std::string_view SHADER_CONTAINER_FRAG = R"(@SHADER_CONTAINER_FRAG@)";
+constexpr std::string_view SHADER_SHAPE_FRAG = R"(@SHADER_SHAPE_FRAG@)";
