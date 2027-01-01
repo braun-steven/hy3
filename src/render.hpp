@@ -40,12 +40,13 @@ struct Hy3ContainerData {
 struct Hy3ShapeData {
 	Hyprutils::Math::CBox rect;
 	double radius = 0, foot = 0, foot_base = 0, bottom = 1e6;
+	double separator_top = 1e6; // from here to `bottom`, the separator of the container is on top of the tab
 	Hyprutils::Math::CBox clip;
 	std::array<double, 2> clip_radii = {}; // top left, top right
 	double clip_power = 2;
 	Hyprutils::Math::CBox ringed; // focused window, whose border stays visible
 	double ring_width = 0, ring_opacity = 0;
-	CHyprColor fill, border;
+	CHyprColor fill, border, separator;
 	double border_width = 0;
 	double opacity = 1;
 };

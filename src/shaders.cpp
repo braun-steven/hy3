@@ -87,6 +87,8 @@ Hy3Shaders::Hy3Shaders() {
 		s.foot = glGetUniformLocation(program, "foot");
 		s.footBase = glGetUniformLocation(program, "footBase");
 		s.bottom = glGetUniformLocation(program, "bottom");
+		s.separatorTop = glGetUniformLocation(program, "separatorTop");
+		s.separatorColor = glGetUniformLocation(program, "separatorColor");
 		s.clipRect = glGetUniformLocation(program, "clipRect");
 		s.clipRadii = glGetUniformLocation(program, "clipRadii");
 		s.clipPower = glGetUniformLocation(program, "clipPower");

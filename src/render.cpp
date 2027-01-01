@@ -223,6 +223,8 @@ void Hy3Render::renderShape(Render::CRenderContext& ctx, const Hy3ShapeData& d) 
 	glUniform1f(shader.foot, d.foot);
 	glUniform1f(shader.footBase, d.foot_base);
 	glUniform1f(shader.bottom, d.bottom);
+	glUniform1f(shader.separatorTop, d.separator_top);
+	setColor(shader.separatorColor, d.separator);
 	setBox(shader.clipRect, d.clip);
 	glUniform2f(shader.clipRadii, d.clip_radii[0], d.clip_radii[1]);
 	glUniform1f(shader.clipPower, d.clip_power);

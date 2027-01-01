@@ -6,6 +6,8 @@ uniform highp float radius;        // top corners
 uniform highp float foot;          // concave corners at the bottom
 uniform highp float footBase;
 uniform highp float bottom;        // cut off below
+uniform highp float separatorTop;  // from here to `bottom`, the separator of the container is on top of the tab
+uniform highp vec4 separatorColor;
 uniform highp vec4 clipRect;       // container, whose rim stays visible
 uniform highp vec2 clipRadii;      // top left, top right
 uniform highp float clipPower;
@@ -46,6 +48,8 @@ void main() {
 
 	vec4 color = mix(borderColor, fillColor, borderWidth > 0.0 ? cover(d + borderWidth) : 1.0);
 	color *= cover(d);
+	// The container has drawn the separator already, below this tab. This color gives the same result as if it came after the tab.
+	if (p.y > separatorTop) color.rgb = color.rgb * (1.0 - separatorColor.a) + separatorColor.rgb * color.a;
 	if (clipRect.z > 0.0) color *= cover(sdBox(p, clipRect, clipRadii, clipPower));
 	if (ringed.z > 0.0) color *= 1.0 - ringOpacity * cover(sdBox(p, ringed, vec2(0.0), clipPower) - ringWidth);
 	gl_FragColor = color * opacity;

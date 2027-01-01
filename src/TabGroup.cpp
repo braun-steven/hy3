@@ -268,8 +268,10 @@ void Hy3TabBarEntry::render(Render::CRenderContext& ctx, float scale, CBox& box,
 			// Nested in another container, the corners can be square
 			for (int i = 0; i < 2; i++)
 				data.clip_radii[i] = container->rounded[i] ? container->radius - container->rim_width : 0;
-			// Ends above the separator, which runs below all tabs
-			data.bottom = container->base;
+			// The separator runs across all tabs, as a lighter edge in the color of each
+			data.separator_top = container->base;
+			data.bottom = container->base + container->separator_width;
+			data.separator = container->separator;
 			data.clip_power = container->power;
 			if (container->ring_cell >= 0) {
 				data.ringed = container->cells[container->ring_cell].box;
@@ -950,6 +952,10 @@ void Hy3TabGroup::renderTabBar(Render::CRenderContext& ctx) {
 
 		glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
 
+		// Flat tabs reach below the separator, which is in the place of the window's border
+		static const auto shape = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:shape");
+		auto keep_border = !*panel || *shape != 2;
+
 		for (auto windowref: this->stencil_windows) {
 			if (!valid(windowref)) continue;
 			auto window = windowref.lock();
@@ -962,7 +968,7 @@ void Hy3TabGroup::renderTabBar(Render::CRenderContext& ctx) {
 			CBox window_box = {wpos.x, wpos.y, wsize.x, wsize.y};
 			auto border = window->presentation().borderSize();
 			auto radius = sc<int>(*window_rounding) + border;
-			window_box.expand(border);
+			if (keep_border) window_box.expand(border);
 			// scaleBox(&window_box, scale);
 			window_box.scale(scale);
 

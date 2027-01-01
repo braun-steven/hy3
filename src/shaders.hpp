@@ -72,6 +72,8 @@ public:
 		GLint foot;
 		GLint footBase;
 		GLint bottom;
+		GLint separatorTop;
+		GLint separatorColor;
 		GLint clipRect;
 		GLint clipRadii;
 		GLint clipPower;
