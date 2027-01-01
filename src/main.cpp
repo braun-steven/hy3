@@ -73,7 +73,6 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 	CONF("tabs:panel:active_strip", Color, 0xb81c1e26);
 	CONF("tabs:panel:rim", Color, 0x2effffff);
 	CONF("tabs:panel:active_rim", Color, 0x8cffffff);
-	CONF("tabs:panel:ring", Color, 0x00000000); // focused part of a split, transparent: same as active_rim
 	CONF("tabs:panel:separator", Color, 0x00000000);
 	CONF("tabs:panel:active_separator", Color, 0x00000000);
 	CONF("tabs:panel:divider", Color, 0x00000000);

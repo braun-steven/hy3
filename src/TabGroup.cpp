@@ -1362,7 +1362,6 @@ void Hy3TabGroup::renderPanel(Render::CRenderContext& ctx, float opacity, Hy3Con
 	static const auto col_active_strip = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:active_strip");
 	static const auto col_rim = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:rim");
 	static const auto col_active_rim = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:active_rim");
-	static const auto col_ring = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:ring");
 	static const auto col_separator = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:separator");
 	static const auto col_active_separator = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:active_separator");
 	static const auto col_hint = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:hint_color");
@@ -1445,8 +1444,8 @@ void Hy3TabGroup::renderPanel(Render::CRenderContext& ctx, float opacity, Hy3Con
 
 	// Only the innermost part with the focus is outlined: a window in a split, a nested group or the entire container
 	auto split = this->focusInSplit();
-	data.ring = CHyprColor(*col_ring).a > 0 ? *col_ring : *col_active_rim;
-	data.rim = active ? mixColors(focused_part ? data.ring : CHyprColor(*col_active_rim), *col_rim, split) : *col_rim;
+	data.ring = *col_active_rim;
+	data.rim = active ? mixColors(*col_active_rim, *col_rim, split) : *col_rim;
 	data.separator = active ? mixColors(*col_active_separator, *col_separator, split) : *col_separator;
 	data.over_parent = focused_part || split > 0;
 
@@ -1463,7 +1462,6 @@ void Hy3TabGroup::renderPanel(Render::CRenderContext& ctx, float opacity, Hy3Con
 		data.shadow_alpha = last.shadow_alpha;
 		data.rim = last.rim;
 		data.separator = last.separator;
-		data.ring = *col_active_rim; // like the border that the window has again
 		data.over_parent = last.over_parent;
 	}
 
