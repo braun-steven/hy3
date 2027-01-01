@@ -103,6 +103,7 @@ void main() {
 	if (ring < 1000.0) {
 		float covered = cover(ring - ringWidth);
 		color = mix(color, ringColor, covered * ringOpacity);
+		rim = mix(rim, ringColor, covered * ringOpacity);
 		if ((hint == 1 && p.x > ringed.x + ringed.z - 1.0) || (hint == 2 && p.y > ringed.y + ringed.w - 1.0)) {
 			color = mix(color, hintColor, covered);
 			rim = mix(rim, hintColor, covered);

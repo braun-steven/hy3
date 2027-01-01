@@ -759,6 +759,26 @@ void Hy3TabGroup::updateRing() {
 	}
 }
 
+bool Hy3TabGroup::active() const {
+	return std::ranges::any_of(this->bar.entries, [](auto& entry) {
+		return entry.active->goal() == 1.0 && entry.active_monitor->goal() == 1.0;
+	});
+}
+
+float Hy3TabGroup::focusInSplit() const {
+	if (!this->active()) return 0.0;
+
+	auto focused = Desktop::focusState()->window();
+	if (std::ranges::any_of(this->cells, [&](auto& cell) { return cell.window && cell.window.lock() == focused; }))
+		return this->ring_opacity->value();
+
+	for (auto& other: g_tabGroups) {
+		if (!other || other->hidden || other->released() || other->parentGroup() != this || !other->active()) continue;
+		return this->cells.size() > 1 ? 1.0 : other->focusInSplit();
+	}
+	return 0.0;
+}
+
 void Hy3TabGroup::tick() {
 	static const auto enter_from_top = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:from_top");
 	static const auto padding = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:padding");
@@ -814,9 +834,11 @@ void Hy3TabGroup::tick() {
 
 	static const auto panel = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:enabled");
 	static const auto hint = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:hint");
-	if (*panel && (this->bar.dirty || this->bar.destroy || this->last_hint != *hint)) {
+	auto split = *panel ? this->focusInSplit() : 0.0f;
+	if (*panel && (this->bar.dirty || this->bar.destroy || this->last_hint != *hint || this->last_split != split)) {
 		g_pHyprRenderer->damageBox(this->damageArea());
 		this->last_hint = *hint;
+		this->last_split = split;
 	}
 
 	auto pos = this->pos->value();
@@ -1318,6 +1340,14 @@ std::vector<std::pair<PHLWINDOW, std::array<bool, 4>>> Hy3TabGroup::allWindows()
 	return windows;
 }
 
+// Blends premultiplied, so that a transparent color does not change the hue
+static CHyprColor mixColors(const CHyprColor& from, const CHyprColor& to, float amount) {
+	auto a = std::lerp(from.a, to.a, amount);
+	if (a <= 0) return CHyprColor(0, 0, 0, 0);
+	auto channel = [&](double x, double y) { return std::lerp(x * from.a, y * to.a, amount) / a; };
+	return CHyprColor(channel(from.r, to.r), channel(from.g, to.g), channel(from.b, to.b), a);
+}
+
 void Hy3TabGroup::renderPanel(Render::CRenderContext& ctx, float opacity, Hy3ContainerData& data) {
 	// clang-format off
 	static const auto shape = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:shape");
@@ -1332,6 +1362,7 @@ void Hy3TabGroup::renderPanel(Render::CRenderContext& ctx, float opacity, Hy3Con
 	static const auto col_active_strip = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:active_strip");
 	static const auto col_rim = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:rim");
 	static const auto col_active_rim = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:active_rim");
+	static const auto col_ring = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:ring");
 	static const auto col_separator = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:separator");
 	static const auto col_active_separator = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:active_separator");
 	static const auto col_hint = CConfigValue<Config::INTEGER>("plugin:hy3:tabs:panel:hint_color");
@@ -1346,10 +1377,7 @@ void Hy3TabGroup::renderPanel(Render::CRenderContext& ctx, float opacity, Hy3Con
 	auto scale = monitor->m_scale;
 	auto pixels = [&](CBox box) { return box.translate(-monitor->m_position).scale(scale).round(); };
 
-	bool active = false;
-	for (auto& entry: this->bar.entries) {
-		if (entry.active->goal() == 1.0 && entry.active_monitor->goal() == 1.0) active = true;
-	}
+	auto active = this->active();
 
 	data.rounded = this->containerCorners();
 
@@ -1405,9 +1433,6 @@ void Hy3TabGroup::renderPanel(Render::CRenderContext& ctx, float opacity, Hy3Con
 	data.strip = active ? *col_active_strip : *col_fill;
 	data.fill = *col_fill;
 	data.seam = *frame > 0 ? CHyprColor(0, 0, 0, 0) : CHyprColor(*col_rim);
-	data.rim = active ? *col_active_rim : *col_rim;
-	data.separator = active ? *col_active_separator : *col_separator;
-	data.ring = *col_active_rim;
 	data.ring_opacity = this->ring_opacity->value();
 	data.hint = active && data.ring_cell >= 0 ? *hint : 0;
 	data.hint_color = *col_hint;
@@ -1415,7 +1440,15 @@ void Hy3TabGroup::renderPanel(Render::CRenderContext& ctx, float opacity, Hy3Con
 
 	auto* parent = this->parentGroup();
 	if (parent) data.parent = &parent->container;
-	data.outlined = *shape == 2 && active && parent && parent->cells.size() > 1;
+	auto focused_part = active && parent && parent->cells.size() > 1;
+	data.outlined = *shape == 2 && focused_part;
+
+	// Only the innermost part with the focus is outlined: a window in a split, a nested group or the entire container
+	auto split = this->focusInSplit();
+	data.ring = CHyprColor(*col_ring).a > 0 ? *col_ring : *col_active_rim;
+	data.rim = active ? mixColors(focused_part ? data.ring : CHyprColor(*col_active_rim), *col_rim, split) : *col_rim;
+	data.separator = active ? mixColors(*col_active_separator, *col_separator, split) : *col_separator;
+	data.over_parent = focused_part || split > 0;
 
 	if (*shadow_enabled && !parent) {
 		data.shadow_alpha = active ? 0.6 : 0.3;
@@ -1428,6 +1461,10 @@ void Hy3TabGroup::renderPanel(Render::CRenderContext& ctx, float opacity, Hy3Con
 		data.rounded = last.rounded;
 		data.radius = last.radius;
 		data.shadow_alpha = last.shadow_alpha;
+		data.rim = last.rim;
+		data.separator = last.separator;
+		data.ring = *col_active_rim; // like the border that the window has again
+		data.over_parent = last.over_parent;
 	}
 
 	auto area = this->tabArea().translate(offset);

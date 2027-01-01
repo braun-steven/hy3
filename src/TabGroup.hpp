@@ -182,6 +182,7 @@ private:
 	std::vector<Cell> cells;
 	CBox group_box;
 	int last_hint = 0;
+	float last_split = 0;
 	PHLWINDOWREF ring_window;
 	Hy3ContainerData container; // as drawn last
 
@@ -197,6 +198,10 @@ private:
 	// groove around the tabs and lines between them
 	void renderDividers(Render::CRenderContext& ctx, float opacity);
 	void updateRing();
+	// whether the focus is in this group or in a nested one
+	bool active() const;
+	// 1 if the focus is only on a part of the visible windows, which has its own outline then. In between during the animation
+	float focusInSplit() const;
 	// whether the group is gone and only fades out
 	bool released() const;
 	Vector2D last_workspace_offset;

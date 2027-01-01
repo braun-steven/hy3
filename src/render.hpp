@@ -26,6 +26,7 @@ struct Hy3ContainerData {
 	double tab_from = 0, tab_to = 0; // selected tab, if it reaches the windows
 	const Hy3ContainerData* parent = nullptr;
 	bool outlined = false;        // next to other windows in `parent`: its top edge replaces the separator there
+	bool over_parent = false;     // contains the focused part of a split, whose outline covers the one of `parent`
 	std::vector<Cell> cells;
 	int ring_cell = -1;
 	int hint = 0;

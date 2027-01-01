@@ -158,7 +158,7 @@ void Hy3Render::renderContainer(Render::CRenderContext& ctx, const Hy3ContainerD
 	setBox(shader.parentRect, d.parent ? d.parent->rect : CBox());
 	if (d.parent) {
 		setRadii(shader.parentRadii, *d.parent);
-		glUniform1f(shader.parentRim, d.parent->rim_width);
+		glUniform1f(shader.parentRim, d.over_parent ? 0.0 : d.parent->rim_width);
 		if (d.outlined) glUniform3f(shader.parentTab, 0, 0, 0);
 		else glUniform3f(shader.parentTab, d.parent->tab_from, d.parent->tab_to, d.parent->content);
 		auto ringed = d.parent->ring_cell >= 0;
